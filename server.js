@@ -81,25 +81,37 @@ function score(r, t) {
   return { base, syn, cash, total: base + syn + cash };
 }
 
-// ---------- Lucky Spin ----------
+// ---------- Lucky Spin (real AniList characters; players assign each one to Face/Hair/Body/Voice) ----------
 const online = (r, pid) => [...r.sockets.values()].includes(pid);
 const later = (r, ms, fn) => { const g = r.gen; setTimeout(() => { if (r.gen === g && r.phase === 'spin') { fn(); push(r); } }, ms); };
-const LUCK = res => res.length ? Math.round(res.reduce((a, x) => a + CAT[x.s][x.i].r, 0) / res.length / 5 * 100) : 0;
+const small = c => ({ id: c.id, name: c.name, anime: c.anime, img: c.img, url: c.url, r: c.r });
+const LUCK = res => res.length ? Math.round(res.reduce((a, x) => a + x.ch.r, 0) / res.length / 5 * 100) : 0;
+function bucket(r) {   // rarity from popularity rank: top 1.5% Mythic, next 4.5% Legendary, 9% Epic, 17% Rare, 28% Uncommon, rest Common
+  const p = r.pool.slice().sort((a, b) => b.fav - a.fav), n = p.length, cut = [.015, .06, .15, .32, .60];
+  p.forEach((c, i) => { const f = i / n; c.r = f < cut[0] ? 5 : f < cut[1] ? 4 : f < cut[2] ? 3 : f < cut[3] ? 2 : f < cut[4] ? 1 : 0; });
+}
+function pickChar(r) {   // decided on the server: weighted rarity, then a random unused character of that rarity
+  const s = r.spin; let x = Math.random() * 100, rr = 0; for (; rr < 5; rr++) if ((x -= W[rr]) < 0) break;
+  for (let q = rr; q >= 0; q--) { const c = r.pool.filter(ch => ch.r === q && !s.used.has(ch.id)); if (c.length) { const ch = c[Math.floor(Math.random() * c.length)]; s.used.add(ch.id); return ch; } }
+  const ch = r.pool.find(c => !s.used.has(c.id)) || r.pool[0]; s.used.add(ch.id); return ch;
+}
 function spinView(r, pid) {
   const s = r.spin; if (!s) return null;
-  return { now: Date.now(), stage: s.stage, until: s.until, cur: s.pi, slot: s.slot, secs: r.secs, me: s.order.indexOf(pid),
-    wheel: s.wheel, players: s.order.map(id => ({ name: r.players[id].name, online: online(r, id), res: s.results[id], luck: LUCK(s.results[id]) })) };
+  return { now: Date.now(), stage: s.stage, until: s.until, cur: s.pi, secs: r.secs, me: s.order.indexOf(pid), re: s.re[pid] || 0,
+    pending: s.pending && small(s.pending), wheel: s.wheel && { t0: s.wheel.t0, dur: s.wheel.dur, sh: s.wheel.sh, ch: small(s.wheel.ch) },
+    players: s.order.map(id => ({ name: r.players[id].name, online: online(r, id), res: s.results[id].map(x => ({ s: x.s, ch: small(x.ch) })), luck: LUCK(s.results[id]) })) };
 }
 function startSpin(r) {
   r.phase = 'spin'; r.gen++;
   const order = Object.keys(r.players);
-  r.spin = { order, pi: 0, slot: 0, stage: 'countdown', until: 0, wheel: null, auto: false, results: Object.fromEntries(order.map(i => [i, []])) };
+  r.spin = { order, pi: 0, stage: 'countdown', until: 0, wheel: null, pending: null, auto: false, expired: false, used: new Set(),
+    re: Object.fromEntries(order.map(i => [i, 1])), results: Object.fromEntries(order.map(i => [i, []])) };
   spinNext(r);
 }
 function spinNext(r) {
   const s = r.spin; r.gen++;
-  if (s.pi >= s.order.length) { r.phase = 'spinend'; s.stage = 'done'; s.wheel = null; return; }
-  s.stage = 'countdown'; s.slot = 0; s.wheel = null; s.auto = false; s.until = Date.now() + 3000;
+  if (s.pi >= s.order.length) { r.phase = 'spinend'; s.stage = 'done'; s.wheel = null; s.pending = null; return; }
+  s.stage = 'countdown'; s.wheel = null; s.pending = null; s.auto = false; s.expired = false; s.until = Date.now() + 3000;
   later(r, 3000, () => beginTurn(r));
 }
 function beginTurn(r) {
@@ -108,17 +120,29 @@ function beginTurn(r) {
     if (r.offline === 'skip') { s.pi++; return spinNext(r); }
     s.auto = true; later(r, 1200, () => doSpin(r));
   }
-  later(r, r.secs * 1000, () => doSpin(r)); // time is up -> automatic spin
+  later(r, r.secs * 1000, () => { s.expired = true; if (s.pending) assignAuto(r); else doSpin(r); });   // time is up -> automatic
 }
 function doSpin(r) {
-  const s = r.spin; if (!s || s.stage !== 'turn' || s.wheel || s.slot >= 4) return;
-  s.wheel = { slot: s.slot, i: pick(s.slot), t0: Date.now(), dur: 4200 };   // result decided here, on the server
-  later(r, 4500, () => reveal(r));
+  const s = r.spin; if (!s || s.stage !== 'turn' || s.wheel || s.pending || s.results[s.order[s.pi]].length >= 4) return;
+  const sh = Array.from({ length: 14 }, () => ({ img: r.pool[Math.floor(Math.random() * r.pool.length)].img }));
+  s.wheel = { ch: pickChar(r), sh, t0: Date.now(), dur: 2800 };
+  later(r, 3100, () => reveal(r));
 }
 function reveal(r) {
-  const s = r.spin, pid = s.order[s.pi]; s.results[pid].push({ s: s.wheel.slot, i: s.wheel.i }); s.wheel = null; s.slot++;
-  if (s.slot >= 4) { s.stage = 'shown'; return later(r, 3500, () => { s.pi++; spinNext(r); }); }
-  if (s.auto || Date.now() >= s.until) later(r, 900, () => doSpin(r));
+  const s = r.spin; s.pending = s.wheel.ch; s.wheel = null;
+  if (s.auto || s.expired) later(r, 900, () => assignAuto(r));
+}
+function place(r, slot) {
+  const s = r.spin, pid = s.order[s.pi], res = s.results[pid];
+  if (s.stage !== 'turn' || !s.pending || ![0, 1, 2, 3].includes(slot) || res.some(x => x.s === slot)) return false;
+  res.push({ s: slot, ch: s.pending }); s.pending = null;
+  if (res.length >= 4) { s.stage = 'shown'; later(r, 3500, () => { s.pi++; spinNext(r); }); }
+  else if (s.auto || s.expired) later(r, 700, () => doSpin(r));
+  return true;
+}
+function assignAuto(r) {
+  const s = r.spin; if (!s.pending) return;
+  const used = s.results[s.order[s.pi]].map(x => x.s); place(r, [0, 1, 2, 3].find(x => !used.includes(x)));
 }
 
 const sig = r => r.phase + r.idx + ':' + r.turn + ':' + r.passed.length + ':' + (r.bid ? r.bid.amount : 0) + ':' + (r.pool && r.pool[r.idx] ? r.pool[r.idx].id : '');
@@ -166,11 +190,20 @@ io.on('connection', sock => {
   sock.on('settings', o => run(() => { if (r.host !== pid || r.phase !== 'lobby') return;
     if (o.dsecs !== undefined) { r.dsecs = Math.min(60, Math.max(8, Math.floor(+o.dsecs) || 15)); return; }
     r.secs = Math.min(90, Math.max(10, Math.floor(+o.secs) || 30)); r.offline = o.offline === 'skip' ? 'skip' : 'auto'; }));
-  sock.on('spin', () => { if (!r || r.phase !== 'spin') return; const s = r.spin; if (s.order[s.pi] !== pid) return; doSpin(r); push(r); });
+  sock.on('spin', () => { if (!r || r.phase !== 'spin') return; const q = r.spin; if (q.order[q.pi] !== pid) return; doSpin(r); push(r); });
+  sock.on('assign', k => { if (!r || r.phase !== 'spin') return; const q = r.spin; if (q.order[q.pi] !== pid) return; place(r, k); push(r); });
+  sock.on('respin', () => { if (!r || r.phase !== 'spin') return; const q = r.spin;   // one re-roll per player: swap the card just drawn
+    if (q.order[q.pi] !== pid || q.stage !== 'turn' || q.wheel || !q.pending || !(q.re[pid] > 0)) return;
+    q.re[pid]--; q.pending = null; doSpin(r); push(r); });
   sock.on('auction', v => run(() => { if (r.host === pid && r.phase === 'lobby') r.auction = !!v; }));
   sock.on('start', async () => {
     if (!r || r.host !== pid || r.phase !== 'lobby' || r.loading) return;
-    if (r.mode === 'spin') { startSpin(r); return push(r); }
+    if (r.mode === 'spin') {
+      r.loading = true; r.err = null; push(r);
+      try { r.pool = await buildPool(); if (r.pool.length < 12) throw new Error('few'); }
+      catch (e) { r.loading = false; r.err = 'anilist'; return push(r); }
+      r.loading = false; bucket(r); startSpin(r); return push(r);
+    }
     if ([0, 1, 2].filter(t => act(r, t)).length < 2) { sock.emit('fail', 'teams'); return; }
     r.loading = true; r.err = null; push(r);
     try { r.pool = await buildPool(); if (r.pool.length < 15) throw new Error('few'); }
@@ -210,7 +243,7 @@ io.on('connection', sock => {
   }));
   sock.on('disconnect', () => { if (!r) return; r.sockets.delete(sock.id);
     if (r.phase === 'spin' && r.spin.stage === 'turn' && r.spin.order[r.spin.pi] === pid && !online(r, pid)) {
-      if (r.offline === 'skip') { r.spin.pi++; spinNext(r); } else { r.spin.auto = true; doSpin(r); }
+      if (r.offline === 'skip') { r.spin.pi++; spinNext(r); } else { r.spin.auto = true; if (r.spin.pending) assignAuto(r); else doSpin(r); }
       push(r); } });
 });
 setInterval(() => { for (const [c, r] of rooms) if (!r.sockets.size && !r.touched) r.touched = Date.now(); else if (r.sockets.size) r.touched = 0;

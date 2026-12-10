@@ -72,7 +72,7 @@ export default function App() {
           <button disabled={s.loading} onClick={() => { setMsg(''); emit('start'); }}>🚀 {s.loading ? t.loading : t.start}</button></> : <p className="mu center">{t.wait}</p>}
         {s.err && <p className="err">{t.anilist}</p>}{msg === 'teams' && <p className="err">{t.min}</p>}
       </div>}
-      {s && (s.phase === 'spin' || s.phase === 'spinend') && <Spin s={s} lang={lang} cat={cat} emit={emit} />}
+      {s && (s.phase === 'spin' || s.phase === 'spinend') && <Spin s={s} lang={lang} emit={emit} />}
       {s && s.phase === 'draft' && cur && <div className="stage" key={cur.id}>
         <div className={'turn' + (mine ? ' me' : '')} style={{ '--c': TC[s.turn] }}>{mine ? t.your : t.turnOf + ' ' + t.teams[s.turn]}</div>
         <div className="tbar"><i style={{ width: Math.min(100, Math.max(0, (s.until - Date.now() - (s.off || 0)) / 1000 / s.dsecs * 100)) + '%' }} /><span>{Math.max(0, Math.ceil((s.until - Date.now() - (s.off || 0)) / 1000))}{t.left}</span></div>
